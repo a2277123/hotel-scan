@@ -1,7 +1,7 @@
 name: Hotel Scan
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,5 @@ jobs:
       - name: Save history
         run: |
           git config user.name "github-actions"
-          git config user.email "actions@github.com"
           git add history.json
           git diff --cached --quiet || (git commit -m "update history" && git push)
