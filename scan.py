@@ -4,7 +4,7 @@ from html import unescape
 # ===== 設定區 =====
 COUNTRIES = [
     "China", "Thailand", "Vietnam", "Japan", "South Korea",
-    "Malaysia", "Indonesia", "Hong Kong", "Macau",
+    "Malaysia", "Indonesia", "Hong Kong", "Macau", "Taiwan",
 ]
 POINTS_DROP = 0.6   # 點數 <= 歷史中位數 x 0.6 就警報
 RATE_DROP = 0.5     # 房價 <= 歷史中位數 x 0.5 就警報
