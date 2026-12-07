@@ -2,13 +2,17 @@ import json, os, re, statistics, time, urllib.parse, urllib.request
 from html import unescape
 
 # ===== 設定區 =====
-COUNTRIES = ["Thailand", "Taiwan", "Japan"]  # 想掃的國家,名稱照網址
+COUNTRIES = [
+    "China", "Thailand", "Vietnam", "Japan", "South Korea",
+    "Malaysia", "Indonesia", "Hong Kong", "Macau",
+]
 POINTS_DROP = 0.6   # 點數 <= 歷史中位數 x 0.6 就警報
 RATE_DROP = 0.5     # 房價 <= 歷史中位數 x 0.5 就警報
 VALUE_MULT = 2.0    # 房價/點數比 >= 該國中位數 x 2 就警報
 LAST_DROP = 0.6     # 點數 <= 上一次紀錄 x 0.6 就警報
 MIN_SAMPLES = 2     # 歷史至少幾筆,歷史中位數的兩條規則才啟用
 MAX_SAMPLES = 100
+SLEEP_BETWEEN = 3   # 每抓完一個國家休息幾秒,避免請求太密集
 # ==================
 
 BASE = "https://www.ustatz.com"
@@ -98,7 +102,9 @@ def main():
     now = int(time.time())
     alerts, total, brands = [], 0, {}
 
-    for country in COUNTRIES:
+    for idx, country in enumerate(COUNTRIES):
+        if idx > 0:
+            time.sleep(SLEEP_BETWEEN)
         try:
             hotels = parse(fetch(country), country)
         except Exception as e:
