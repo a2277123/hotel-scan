@@ -6,13 +6,13 @@ COUNTRIES = [
     "China", "Thailand", "Vietnam", "Japan", "South Korea",
     "Malaysia", "Indonesia", "Hong Kong", "Macau", "Taiwan",
 ]
-POINTS_DROP = 0.6   # 點數 <= 歷史中位數 x 0.6 就警報
-RATE_DROP = 0.5     # 房價 <= 歷史中位數 x 0.5 就警報
-VALUE_MULT = 2.0    # 房價/點數比 >= 該國中位數 x 2 就警報
-LAST_DROP = 0.6     # 點數 <= 上一次紀錄 x 0.6 就警報
-MIN_SAMPLES = 2     # 歷史至少幾筆,歷史中位數的兩條規則才啟用
+LAST_DROP = 0.6        # 點數 <= 該飯店上一次紀錄 x 0.6 就警報(降 40% 以上)
+POINTS_DROP = 0.6      # 點數 <= 該飯店歷史中位數 x 0.6 就警報
+RATE_LAST_DROP = 0.5   # 房價 <= 該飯店上一次紀錄 x 0.5 就警報(降 50% 以上)
+RATE_DROP = 0.5        # 房價 <= 該飯店歷史中位數 x 0.5 就警報
+MIN_SAMPLES = 3        # 歷史至少幾筆,中位數規則才啟用
 MAX_SAMPLES = 100
-SLEEP_BETWEEN = 3   # 每抓完一個國家休息幾秒,避免請求太密集
+SLEEP_BETWEEN = 3      # 每抓完一個國家休息幾秒
 # ==================
 
 BASE = "https://www.ustatz.com"
@@ -57,24 +57,32 @@ def parse(html, country):
     return hotels
 
 
-def check(h, past, med_ratio):
+def check(h, past):
+    """只跟這間飯店自己的歷史比,不跟其他飯店比。"""
     reasons = []
     pts = [p for _, p in past if p > 0]
-    if h["points"] > 0 and len(pts) >= MIN_SAMPLES:
-        med = statistics.median(pts)
-        if h["points"] <= med * POINTS_DROP:
-            reasons.append(f"點數 {h['points']}(歷史中位數 {med:.0f},低 {100 - h['points'] / med * 100:.0f}%)")
-    if h["points"] > 0 and pts and h["points"] <= pts[-1] * LAST_DROP:
-        reasons.append(f"點數從上次的 {pts[-1]} 掉到 {h['points']}")
     rates = [r for r, _ in past if r]
-    if h["rate"] and len(rates) >= MIN_SAMPLES:
-        med = statistics.median(rates)
-        if h["rate"] <= med * RATE_DROP:
-            reasons.append(f"房價 {h['rate']:.0f}(歷史中位數 {med:.0f},低 {100 - h['rate'] / med * 100:.0f}%)")
-    if med_ratio and h["rate"] and h["points"] > 0:
-        ratio = h["rate"] / h["points"]
-        if ratio >= med_ratio * VALUE_MULT:
-            reasons.append(f"房價/點數比 {ratio:.3f},是該國中位數的 {ratio / med_ratio:.1f} 倍")
+
+    # 點數
+    if h["points"] > 0 and pts:
+        last = pts[-1]
+        if h["points"] <= last * LAST_DROP:
+            reasons.append(f"點數 {last} → {h['points']}(比上次低 {100 - h['points'] / last * 100:.0f}%)")
+        elif len(pts) >= MIN_SAMPLES:
+            med = statistics.median(pts)
+            if h["points"] <= med * POINTS_DROP:
+                reasons.append(f"點數 {h['points']}(該飯店歷史中位數 {med:.0f},低 {100 - h['points'] / med * 100:.0f}%)")
+
+    # 現金房價
+    if h["rate"] and rates:
+        last = rates[-1]
+        if h["rate"] <= last * RATE_LAST_DROP:
+            reasons.append(f"房價 {last:.0f} → {h['rate']:.0f}(比上次低 {100 - h['rate'] / last * 100:.0f}%)")
+        elif len(rates) >= MIN_SAMPLES:
+            med = statistics.median(rates)
+            if h["rate"] <= med * RATE_DROP:
+                reasons.append(f"房價 {h['rate']:.0f}(該飯店歷史中位數 {med:.0f},低 {100 - h['rate'] / med * 100:.0f}%)")
+
     return reasons
 
 
@@ -113,14 +121,12 @@ def main():
         total += len(hotels)
         for h in hotels:
             brands[h["brand"]] = brands.get(h["brand"], 0) + 1
-        ratios = [h["rate"] / h["points"] for h in hotels if h["rate"] and h["points"] > 0]
-        med_ratio = statistics.median(ratios) if len(ratios) >= 10 else None
         print(f"[{country}] {len(hotels)} 間")
 
         for h in hotels:
             rec = hist.setdefault(h["key"], {"name": h["name"], "samples": [], "alerted": ""})
             past = [(s[1], s[2]) for s in rec["samples"]]
-            reasons = check(h, past, med_ratio)
+            reasons = check(h, past)
             sig = f"{h['rate']}|{h['points']}"
             if reasons and rec.get("alerted") != sig:
                 rec["alerted"] = sig
