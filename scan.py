@@ -6,7 +6,8 @@ COUNTRIES = ["Thailand", "Taiwan", "Japan"]  # 想掃的國家,名稱照網址
 POINTS_DROP = 0.6   # 點數 <= 歷史中位數 x 0.6 就警報
 RATE_DROP = 0.5     # 房價 <= 歷史中位數 x 0.5 就警報
 VALUE_MULT = 2.0    # 房價/點數比 >= 該國中位數 x 2 就警報
-MIN_SAMPLES = 5     # 歷史至少幾筆,前兩條規則才啟用
+LAST_DROP = 0.6     # 點數 <= 上一次紀錄 x 0.6 就警報
+MIN_SAMPLES = 2     # 歷史至少幾筆,歷史中位數的兩條規則才啟用
 MAX_SAMPLES = 100
 # ==================
 
@@ -59,6 +60,8 @@ def check(h, past, med_ratio):
         med = statistics.median(pts)
         if h["points"] <= med * POINTS_DROP:
             reasons.append(f"點數 {h['points']}(歷史中位數 {med:.0f},低 {100 - h['points'] / med * 100:.0f}%)")
+    if h["points"] > 0 and pts and h["points"] <= pts[-1] * LAST_DROP:
+        reasons.append(f"點數從上次的 {pts[-1]} 掉到 {h['points']}")
     rates = [r for r, _ in past if r]
     if h["rate"] and len(rates) >= MIN_SAMPLES:
         med = statistics.median(rates)
