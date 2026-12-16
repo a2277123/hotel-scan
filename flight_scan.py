@@ -30,6 +30,10 @@ BLACKOUT = [(date(2027, 2, 15), date(2027, 4, 21))]
 # 只查這些傳統航空: 華航 長榮 星宇 泰航 國泰 大韓 韓亞 新航 馬航 越航 日航 全日空 菲航
 AIRLINES = "CI,BR,JX,TG,CX,KE,OZ,SQ,MH,VN,JL,NH,PR"
 
+# 排除法會用到的廉航名單
+BUDGET = ("IT,SL,FD,VZ,VJ,TR,D7,AK,XJ,DD,QZ,OD,3K,JQ,5J,Z2,UO,6E,"
+          "7C,TW,LJ,BX,ZE,RS,YP,RF,MM,GK,JW,ZG")
+
 BUSINESS_DISCOUNT = 0.15  # 商務艙比「平時低價」再便宜幾成才通知,0.15 = 便宜 15%
 BUSINESS_MIN_SAMPLES = 40 # 至少有幾個日期的價格才開始判斷
 REPEAT_DAYS = 7           # 同一張票幾天內不重複通知(再降 3% 以上除外)
@@ -37,7 +41,15 @@ DAILY_LIMIT = 8           # 每天最多查幾次(8 x 31 = 248,不超過免費�
 # ============================================
 
 WINDOW = 60               # 每次查詢涵蓋幾天的出發日
-CABINS = {"Y": ("1", "經濟艙"), "C": ("3", "商務艙")}
+# 經濟艙的查法:有些組合 Google 會回空白,所以依序嘗試,找到能用的就記住
+ECONOMY_WAYS = [
+    ("指定航空", {"include_airlines": AIRLINES}),
+    ("排除廉航", {"exclude_airlines": BUDGET}),
+    ("主要航空", {"include_airlines": "CI,BR,JX,TG,CX,KE,OZ"}),
+    ("三大聯盟", {"include_airlines": "STAR_ALLIANCE,SKYTEAM,ONEWORLD"}),
+]
+BUSINESS_WAY = ("指定航空", {"travel_class": "3", "include_airlines": AIRLINES})
+CABINS = {"Y": "經濟艙", "C": "商務艙"}
 STATE_FILE = Path(__file__).with_name("flight_state.json")
 TAIPEI = timezone(timedelta(hours=8))
 
@@ -46,14 +58,17 @@ class ApiError(Exception):
     pass
 
 
-def fetch_calendar(dest, cabin, start, end):
+class EmptyResult(ApiError):
+    """查詢有成功、有扣額度,但沒有價格"""
+
+
+def fetch_calendar(dest, way, start, end):
     key = os.environ.get("SERPAPI_KEY", "")
     if not key:
         raise SystemExit("沒有讀到 SERPAPI_KEY,請檢查 GitHub Secrets")
     q = urllib.parse.urlencode({
         "engine": "google_flights_calendar", "departure_id": ORIGIN, "arrival_id": dest,
-        "type": "1", "round_trip_days": TRIP_DAYS, "travel_class": CABINS[cabin][0],
-        "include_airlines": AIRLINES, "currency": "TWD", "gl": "tw", "hl": "zh-tw",
+        "type": "1", "round_trip_days": TRIP_DAYS, "no_cache": "true", **way, "currency": "TWD", "gl": "tw", "hl": "zh-tw",
         "date_range_start": start, "date_range_end": end, "api_key": key})
     try:
         with urllib.request.urlopen(f"https://serpapi.com/search?{q}", timeout=90) as r:
@@ -66,12 +81,48 @@ def fetch_calendar(dest, cabin, start, end):
         raise ApiError(f"HTTP {e.code} {msg}".replace(key, "***")[:200]) from None
     except Exception as e:       # 不印網址,避免 key 出現在公開紀錄
         raise ApiError(type(e).__name__) from None
+    if "hasn't returned any results" in str(body.get("error")):
+        raise EmptyResult("沒有價格")
     if body.get("error"):
         raise ApiError(str(body["error"]).replace(key, "***")[:200])
     got = body.get("search_parameters", {}).get("currency", "TWD")
     if got != "TWD":
         raise ApiError(f"回傳幣別是 {got},不是 TWD")
-    return body.get("prices") or []
+    if not body.get("prices"):
+        raise EmptyResult("沒有價格")
+    return body["prices"]
+
+
+def query(dest, cabin, start, end, state, tries):
+    """回傳 (價格, 用了哪種查法);經濟艙查到空白就換下一種"""
+    if cabin == "C":
+        state["used"][1] += 1
+        try:
+            return fetch_calendar(dest, BUSINESS_WAY[1], start, end), BUSINESS_WAY[0]
+        except EmptyResult:
+            raise
+        except ApiError:
+            state["used"][1] -= 1        # 失敗的查詢不扣額度
+            raise
+    eco = state["economy"]
+    tried = []
+    for _ in range(min(tries, len(ECONOMY_WAYS), DAILY_LIMIT - state["used"][1])):
+        name, way = ECONOMY_WAYS[eco["way"]]
+        state["used"][1] += 1
+        try:
+            rows = fetch_calendar(dest, way, start, end)
+        except EmptyResult:
+            tried.append(name)
+            eco["miss"] += 1
+            if not eco["works"] or eco["miss"] >= 3:   # 連續 3 次空白才放棄能用的查法
+                eco.update(way=(eco["way"] + 1) % len(ECONOMY_WAYS), miss=0, works=False)
+            continue
+        except ApiError:
+            state["used"][1] -= 1
+            raise
+        eco.update(miss=0, works=True)
+        return rows, name
+    raise EmptyResult("沒有價格(試過: " + "、".join(dict.fromkeys(tried)) + ")")
 
 
 def trip_ok(dep, ret):
@@ -134,7 +185,7 @@ def link(dest, cabin, o):
 
 def deal_message(dest, cabin, deals, usual):
     icon = "✈️" if cabin == "Y" else "💺"
-    lines = [f"🔥 {icon} {ROUTES[dest][0]} {CABINS[cabin][1]}來回 NT${deals[0][2]:,} 起"]
+    lines = [f"🔥 {icon} {ROUTES[dest][0]} {CABINS[cabin]}來回 NT${deals[0][2]:,} 起"]
     if usual:
         off = round((1 - deals[0][2] / usual) * 100)
         lines.append(f"平時低價約 NT${usual:,.0f},便宜 {off}%")
@@ -163,9 +214,15 @@ def send(text):
 def load_state():
     if STATE_FILE.exists():
         state = json.loads(STATE_FILE.read_text("utf-8"))
-        if state.get("version") == 2:
+        if state.get("version") == 2:    # 舊版升級: 經濟艙重查,補算上次空白用掉的 2 次
+            state["version"] = 3
+            state["last"] = {k: v for k, v in state["last"].items() if "|C|" in k}
+            state["used"][1] = min(DAILY_LIMIT, state["used"][1] + 2)
+            state["economy"] = {"way": 0, "miss": 0, "works": False}
+        if state.get("version") == 3:
             return state
-    return {"version": 2, "last": {}, "prices": {}, "sent": {}, "used": ["", 0]}
+    return {"version": 3, "last": {}, "prices": {}, "sent": {}, "used": ["", 0],
+            "economy": {"way": 0, "miss": 0, "works": False}}
 
 
 def main():
@@ -177,20 +234,23 @@ def main():
     room = DAILY_LIMIT - state["used"][1]
     tasks = choose_tasks(today, state, max(0, min(4 if manual else 1, room)))
 
-    report, failed = ["✅ 機票掃描測試"], 0
+    report, failed = ["📋 機票掃描測試"], 0
     if not tasks:
         report.append(f"今天的 {DAILY_LIMIT} 次額度已用完,明天會自動繼續")
     for task_key, dest, cabin, start, end in tasks:
-        label = f"{ROUTES[dest][0]} {CABINS[cabin][1]} {start:%m/%d}–{end:%m/%d}"
+        label = f"{ROUTES[dest][0]} {CABINS[cabin]} {start:%m/%d}–{end:%m/%d}"
+        if state["used"][1] >= DAILY_LIMIT:
+            break
         state["last"][task_key] = now.isoformat()
         try:
-            rows = fetch_calendar(dest, cabin, start, end)
+            rows, way = query(dest, cabin, start, end, state, 4 if manual else 1)
+        except EmptyResult as e:
+            report.append(f"⚠️ {label}: {e}")
+            continue
         except ApiError as e:
             failed += 1
             report.append(f"❌ {label}: {e}")
             continue
-        state["used"][1] += 1
-
         offers = []
         for r in rows:
             dep, ret, price = r.get("outbound_date"), r.get("return_date"), r.get("price")
@@ -208,9 +268,10 @@ def main():
         deals = not_yet_sent(dest, cabin, deals, state["sent"], today)
         if offers:
             low = min(offers, key=lambda o: o[2])
-            report.append(f"{label}: {len(offers)} 個日期,最低 NT${low[2]:,}({low[0]} 出發)")
+            report.append(f"✅ {label}: {len(offers)} 個日期,最低 NT${low[2]:,}({low[0]} 出發)"
+                          + (f"[{way}]" if cabin == "Y" else ""))
         else:
-            report.append(f"{label}: 0 個日期")
+            report.append(f"⚠️ {label}: 0 個日期")
         if deals:
             send(deal_message(dest, cabin, deals, usual))
             for o in deals:
