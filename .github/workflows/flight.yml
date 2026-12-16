@@ -2,7 +2,7 @@ name: 機票掃描
 
 on:
   schedule:
-    - cron: "17 * * * *"   # 每小時的 17 分
+    - cron: "17 */3 * * *"   # 每 3 小時一次
   workflow_dispatch:        # 手動執行(會傳一則測試摘要)
 
 permissions:
@@ -20,7 +20,7 @@ jobs:
 
       - name: 掃描機票
         env:
-          TRAVELPAYOUTS_TOKEN: ${{ secrets.TRAVELPAYOUTS_TOKEN }}
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
